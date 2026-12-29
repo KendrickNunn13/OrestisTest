@@ -176,6 +176,11 @@ textarea{width:100%;min-height:90px;border-radius:10px;border:1px solid var(--li
 </style>
 </head>
 <body>
+<noscript><div id="nojs" style="max-width:640px;margin:32px auto;padding:0 16px">
+<h1 class="brand" style="color:var(--accent-text)">Λεξιλίγκα</h1>
+<p style="font-size:19px;font-weight:600">Η σελίδα δεν μπορεί να ξεκινήσει εδώ, γιατί χρειάζεται JavaScript.</p>
+<p>Στο iPad και στο iPhone, ένα αρχείο .html που ανοίγει από τα «Αρχεία», το Mail ή τις Λήψεις εμφανίζεται μόνο σε προεπισκόπηση, χωρίς JavaScript. Άνοιξε τη Λεξιλίγκα από μια διεύθυνση https:// στο Safari.</p>
+</div></noscript>
 <div id="app" aria-live="polite"></div>
 <canvas id="fx" aria-hidden="true"></canvas>
 <div id="toasts" role="status"></div>
@@ -1261,7 +1266,7 @@ const TIPS=[
 
 /* ---------- State (this device) ---------- */
 const LS='lexiliga-v1';
-function blank(){return{v:1,name:'',badges:{},words:{},sessions:[],letters:[],sound:true,fixed:0,goalDay:'',bestBuzzer:0};}
+function blank(){return{v:1,name:'',badges:{},words:{},sessions:[],letters:[],sound:true,fixed:0,goalDay:'',bestBuzzer:0,outbox:[],backfilled:false};}
 let S=blank();
 try{const r=localStorage.getItem(LS);if(r){const o=JSON.parse(r);if(o&&typeof o==='object')S=Object.assign(blank(),o);}}catch(e){}
 if(!Array.isArray(S.sessions))S.sessions=[];
@@ -1269,6 +1274,7 @@ if(!S.words||typeof S.words!=='object')S.words={};
 if(!S.badges||typeof S.badges!=='object')S.badges={};
 if(!Array.isArray(S.letters))S.letters=[];
 S.letters=S.letters.filter(L=>LETTERS.includes(L));
+if(!Array.isArray(S.outbox))S.outbox=[];
 function save(){try{localStorage.setItem(LS,JSON.stringify(S));}catch(e){}}
 
 const dayKey=ts=>{const d=new Date(ts);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
@@ -1283,6 +1289,34 @@ function activeEntries(){if(!S.letters.length)return ENTRIES;const a=ENTRIES.fil
 function weightOf(k){const st=S.words[k];if(!st)return 3;if(st.w>0&&st.st<2)return 3.5;if(st.st<3)return 2;return .5;}
 function weighted(items,n,keyFn){const pool=items.slice(),out=[];while(out.length<n&&pool.length){let tot=0;const ws=pool.map(x=>{const w=weightOf(keyFn(x));tot+=w;return w;});let r=Math.random()*tot,i=0;for(;i<pool.length-1;i++){r-=ws[i];if(r<=0)break;}out.push(pool.splice(i,1)[0]);}return out;}
 function stat(key,ok){const st=S.words[key]||(S.words[key]={s:0,c:0,w:0,st:0,l:0});const hurt=st.w>0&&st.st===0;st.s++;st.l=Date.now();if(ok){st.c++;st.st++;if(hurt)S.fixed++;}else{st.w++;st.st=0;}}
+
+/* ---------- Reports to dad (Google Sheet) ---------- */
+const REPORT_URL='https://script.google.com/macros/s/AKfycbw9KXPG52yqvpCT4WqREUEJF4DuTyXKAqppPtXlMDuDxj8edg7aHHS8jQl1xv31he4/exec';
+const hhmm=ts=>{const d=new Date(ts);return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');};
+function missedOf(answers){return answers.filter(q=>!q.ok).map(q=>{const r=q.opts.find(o=>o.ok);if(q.kind==='rev')return `${q.shown} → ${q.word}`;if(q.kind==='odd')return `${q.word} (ξένος: ${r.t})`;return `${q.word} → ${r.t}`;});}
+function reportRow(s,missed){return {id:s.id,date:dayKey(s.ts),time:hhmm(s.ts),mode:MODES[s.mode]?MODES[s.mode].n:String(s.mode),letters:lettersLabel(s.letters),correct:s.correct,total:s.total,pct:s.pct,result:s.mode==='buzzer'?'Πόντοι':resultLabel(s),score:s.score,dur:s.dur,xp:s.xp,missed:(missed||[]).join('; ')};}
+function queueReport(row){if(!REPORT_URL)return;S.outbox.push(row);if(S.outbox.length>300)S.outbox=S.outbox.slice(-300);}
+let flushing=false;
+async function flushOutbox(){
+  if(!REPORT_URL||flushing||!S.outbox.length||typeof fetch!=='function')return;
+  flushing=true;updateReportLines();
+  try{
+    while(S.outbox.length){
+      const row=S.outbox[0];
+      try{await fetch(REPORT_URL,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(row),keepalive:true});}
+      catch(e){break;}
+      S.outbox.shift();save();
+    }
+  }finally{flushing=false;updateReportLines();}
+}
+function reportText(){
+  if(!REPORT_URL)return '';
+  if(flushing)return '📋 Το σκορ στέλνεται στον μπαμπά…';
+  const n=S.outbox.length;
+  if(n)return `📋 ${n===1?'1 παιχνίδι περιμένει':n+' παιχνίδια περιμένουν'} σύνδεση στο ίντερνετ για να σταλ${n===1?'εί':'ούν'} στον μπαμπά.`;
+  return '📋 Τα σκορ σου πάνε αυτόματα στον μπαμπά.';
+}
+function updateReportLines(){document.querySelectorAll('[data-report]').forEach(el=>el.textContent=reportText());}
 
 /* ---------- Question builders ---------- */
 function distractors(E,n,rel,taken){const pool=SYN_POOL[E.pos]||[];const out=[];let t=0;while(out.length<n&&t<800){t++;const c=pool[rand(pool.length)];if(rel.has(c.t)||taken.has(c.t))continue;taken.add(c.t);out.push(E.ants.includes(c.t)?{t:c.t,ant:true}:{t:c.t,src:c.i});}return out;}
@@ -1438,7 +1472,7 @@ function renderHome(){
   <ul class="tips">${TIPS.map(t=>`<li>${esc(t)}</li>`).join('')}</ul>
   <h2>Τρόπαια (${earned} από ${BADGES.length})</h2>
   <div class="shelf">${BADGES.map(b=>trophy(b,!!S.badges[b.id])).join('')}</div>
-  <div class="foot"><button class="btn" data-act="progress">📊 Πρόοδος και ιστορικό</button><button class="btn ghost" data-act="sound" aria-pressed="${S.sound}">${S.sound?'🔊 Ήχος: ναι':'🔇 Ήχος: όχι'}</button><p class="sync" data-sync>${esc(syncText())}</p></div>`;
+  <div class="foot"><button class="btn" data-act="progress">📊 Πρόοδος και ιστορικό</button><button class="btn ghost" data-act="sound" aria-pressed="${S.sound}">${S.sound?'🔊 Ήχος: ναι':'🔇 Ήχος: όχι'}</button><p class="sync" data-report>${esc(reportText())}</p><p class="sync" data-sync>${esc(syncText())}</p></div>`;
 }
 const clock=t=>Math.floor(t/60)+':'+String(t%60).padStart(2,'0');
 function boardHTML(final){
@@ -1521,10 +1555,12 @@ function finish(){
   const lv0=levelInfo(xpTotal()).i;
   const sess={id:newId(),ts:Date.now(),mode:m,letters:G.letters,total,correct,pct:Math.round(100*correct/total),result,score:m==='buzzer'?String(G.pts):G.home+'–'+G.away,dur:Math.round((Date.now()-G.t0)/1000),xp,best:G.best};
   S.sessions.push(sess);
+  const missed=missedOf(G.answers);queueReport(reportRow(sess,missed));
   const lv1=levelInfo(xpTotal());
   const newB=badgeCheck(sess);
   save();pushCloud();
-  R={sess,newB,notes,levelUp:lv1.i>lv0?lv1.name:null,record};
+  R={sess,newB,notes,levelUp:lv1.i>lv0?lv1.name:null,record,missed};
+  flushOutbox();
   go('result');
   if(result==='win'||R.levelUp||record){SND.win();confetti();}
   newB.forEach((id,k)=>setTimeout(()=>{const b=BMAP.get(id);toast(`${b.e} Νέο τρόπαιο: <b>${esc(b.n)}</b>`);},500+k*800));
@@ -1558,16 +1594,16 @@ function renderResult(){
     return `<li><div class="qq">${reviewPrompt(q)}</div><p class="you">✘ Έπαιξες: «${esc(ch.t)}»</p><p class="right">✔ Σωστό: «${esc(right.t)}»</p><p class="why"><strong>Γιατί:</strong> ${esc(why(q,ch))}</p></li>`;}).join('')}</ol>`
     :`<p class="hint">Καθαρή εμφάνιση: καμία φάση για VAR!</p>`;
   return `<div class="topbar"><span class="hint">${esc(MODES[m].e+' '+MODES[m].n)}</span></div>${boardHTML(true)}
-  <h1 class="head pop">${esc(head)}</h1>${R.notes.length?`<p class="hint">${R.notes.map(esc).join('<br>')}</p>`:''}
+  <h1 class="head pop">${esc(head)}</h1>${R.notes.length?`<p class="hint">${R.notes.map(esc).join('<br>')}</p>`:''}<p class="hint" data-report>${esc(reportText())}</p>
   <div class="kpis"><div class="kpi"><b>${s.correct}/${s.total}</b><span>σωστές</span></div><div class="kpi"><b>${s.pct}%</b><span>επιτυχία</span></div><div class="kpi"><b>${s.best}</b><span>καλύτερο σερί</span></div><div class="kpi"><b>+${s.xp}</b><span>XP</span></div></div>
   <div class="lvlcard"><div class="lvl2"><span>${R.levelUp?'Ανέβηκες επίπεδο: ':''}${esc(lv.name)}</span><span>${xp} XP</span></div><div class="bar g"><i style="width:${lv.pct}%"></i></div></div>
   ${R.newB.length?`<h2>Νέα τρόπαια</h2><div class="shelf">${R.newB.map(id=>trophy(BMAP.get(id),true)).join('')}</div>`:''}
   <h2>Οι φάσεις στο VAR</h2>${vr}
-  <div class="actions"><button class="btn" data-act="again">Ρεβάνς</button>${hurtKeys().length?'<button class="btn ghost" data-act="physio">🩹 Δούλεψε τα λάθη</button>':''}<button class="btn ghost" data-act="home">Αποδυτήρια</button></div>`;
+  <div class="actions"><button class="btn" data-act="again">Ρεβάνς</button><button class="btn ghost" data-act="share">📤 Στείλε το σκορ</button>${hurtKeys().length?'<button class="btn ghost" data-act="physio">🩹 Δούλεψε τα λάθη</button>':''}<button class="btn ghost" data-act="home">Αποδυτήρια</button></div>`;
 }
 
 /* ---------- Warm-up cards ---------- */
-function startWarmup(){const deck=activeEntries().slice().sort((a,b)=>a.w.localeCompare(b.w,'el'));W={deck,i:0,show:false,seen:0,known:0,t0:Date.now()};go('warmup');}
+function startWarmup(){const deck=activeEntries().slice().sort((a,b)=>a.w.localeCompare(b.w,'el'));W={deck,i:0,show:false,seen:0,known:0,work:[],t0:Date.now()};go('warmup');}
 function renderWarmup(){
   const E=W.deck[W.i];
   return `<div class="topbar"><span class="hint">📖 Ζέσταμα: κάρτα ${W.i+1} από ${W.deck.length}</span><button class="quit" data-act="wexit">✕ Τέλος</button></div>
@@ -1577,14 +1613,14 @@ function renderWarmup(){
 }
 function wmark(knew){
   const E=W.deck[W.i];W.seen++;
-  if(knew)W.known++;else{const k='w:'+E.w;const st=S.words[k]||(S.words[k]={s:0,c:0,w:0,st:0,l:0});st.s++;st.w++;st.st=0;st.l=Date.now();save();}
+  if(knew)W.known++;else{W.work.push(E.w);const k='w:'+E.w;const st=S.words[k]||(S.words[k]={s:0,c:0,w:0,st:0,l:0});st.s++;st.w++;st.st=0;st.l=Date.now();save();}
   W.i++;W.show=false;
   if(W.i>=W.deck.length)return wexit();
   render();
 }
 function wexit(){
   if(W&&W.seen>=5){const sess={id:newId(),ts:Date.now(),mode:'warmup',letters:S.letters.slice(),total:W.seen,correct:W.known,pct:Math.round(100*W.known/W.seen),result:'study',score:W.seen+' κάρτες',dur:Math.round((Date.now()-W.t0)/1000),xp:Math.min(60,2*W.seen),best:0};
-    S.sessions.push(sess);const nb=badgeCheck(sess);save();pushCloud();
+    S.sessions.push(sess);queueReport(reportRow(sess,W.work));const nb=badgeCheck(sess);save();pushCloud();flushOutbox();
     toast(`📖 Ζέσταμα: ${W.seen} κάρτες, <b>+${sess.xp} XP</b>`);
     nb.forEach((id,k)=>setTimeout(()=>{const b=BMAP.get(id);toast(`${b.e} Νέο τρόπαιο: <b>${esc(b.n)}</b>`);},700+k*800));}
   W=null;go('home');
@@ -1609,7 +1645,7 @@ function backupText(){return JSON.stringify({app:'lexiliga',v:1,exported:Date.no
 function renderProgress(){
   const quiz=S.sessions.filter(s=>s.mode!=='warmup');
   const tq=quiz.reduce((a,s)=>a+s.total,0),tc=quiz.reduce((a,s)=>a+s.correct,0),acc=tq?Math.round(100*tc/tq):0;
-  const rows=S.sessions.slice().reverse().map(s=>{const d=new Date(s.ts);return `<tr><td>${esc(d.toLocaleDateString('el-GR'))}</td><td>${esc(d.toLocaleTimeString('el-GR',{hour:'2-digit',minute:'2-digit'}))}</td><td>${esc(modeLabel(s.mode))}</td><td>${esc(lettersLabel(s.letters))}</td><td class="num">${s.correct}/${s.total}</td><td class="num">${s.pct}%</td><td>${esc(s.mode==='buzzer'?s.score+' π.':s.mode==='warmup'?'Μελέτη':s.score+' '+resultLabel(s))}</td><td class="num">${esc(fmtDur(s.dur))}</td></tr>`;}).join('');
+  const rows=S.sessions.slice().reverse().map(s=>{const d=new Date(s.ts);return `<tr><td>${esc(d.toLocaleDateString('el-GR'))}</td><td>${esc(hhmm(s.ts))}</td><td>${esc(modeLabel(s.mode))}</td><td>${esc(lettersLabel(s.letters))}</td><td class="num">${s.correct}/${s.total}</td><td class="num">${s.pct}%</td><td>${esc(s.mode==='buzzer'?s.score+' π.':s.mode==='warmup'?'Μελέτη':s.score+' '+resultLabel(s))}</td><td class="num">${esc(fmtDur(s.dur))}</td></tr>`;}).join('');
   const lgrid=LETTERS.map(L=>{const es=ENTRIES.filter(e=>e.L===L);const mm=es.filter(e=>{const v=S.words['w:'+e.w];return v&&v.st>=3;}).length;const pct=es.length?Math.round(100*mm/es.length):0;
     return `<div class="lc"><b>${L}</b><span>${mm}/${es.length}</span><div class="bar g"><i style="width:${pct}%"></i></div></div>`;}).join('');
   const missed=Object.keys(S.words).filter(k=>S.words[k].w>0&&(k.indexOf('w:')===0?WMAP.has(k.slice(2)):CMAP.has(k.slice(2)))).sort((a,b)=>S.words[b].w-S.words[a].w).slice(0,15).map(k=>{const v=S.words[k];
@@ -1625,7 +1661,7 @@ function renderProgress(){
   ${S.sessions.length?`<div class="tablewrap"><table><thead><tr><th>Ημερομηνία</th><th>Ώρα</th><th>Παιχνίδι</th><th>Γράμματα</th><th class="num">Σωστές</th><th class="num">%</th><th>Αποτέλεσμα</th><th class="num">Διάρκεια</th></tr></thead><tbody>${rows}</tbody></table></div>`:`<p class="hint">Δεν υπάρχει ακόμα κανένα παιχνίδι. Το πρώτο θα εμφανιστεί εδώ μόλις τελειώσει.</p>`}
   <h2>Κατακτημένες λέξεις ανά γράμμα</h2><div class="lgrid">${lgrid}</div>
   <h2>Λέξεις που ξεφεύγουν συχνότερα</h2>${missed?`<ul class="missed">${missed}</ul>`:`<p class="hint">Κανένα λάθος ακόμα.</p>`}
-  <h2>Αποθήκευση</h2><p class="hint" data-sync>${esc(syncText())}</p>
+  <h2>Αποθήκευση</h2><p class="hint" data-report>${esc(reportText())}</p><p class="hint" data-sync>${esc(syncText())}</p>
   <h2>Αντίγραφο ασφαλείας</h2>
   <p class="hint">Για μεταφορά σε άλλη συσκευή ή απλώς για σιγουριά: αντέγραψε το κείμενο και φύλαξέ το, π.χ. σε σημείωση. Στην άλλη συσκευή επικόλλησέ το παρακάτω και πάτα «Επαναφορά». Η επαναφορά προσθέτει το ιστορικό, δεν σβήνει τίποτα.</p>
   <textarea id="bk" readonly aria-label="Αντίγραφο ασφαλείας">${esc(backupText())}</textarea>
@@ -1651,8 +1687,18 @@ function importBackup(){
 async function resetClick(){
   if(!P.armReset){P.armReset=true;render();setTimeout(()=>{P.armReset=false;if(view==='progress')render();},4000);return;}
   P.armReset=false;const ids=new Set(S.sessions.map(s=>s.id));Cloud.remoteIds.forEach(id=>ids.add(id));
-  const keep={sound:S.sound};S=blank();S.sound=keep.sound;save();render();toast('Η πρόοδος μηδενίστηκε.');
+  const keep={sound:S.sound};S=blank();S.sound=keep.sound;S.backfilled=true;save();render();toast('Η πρόοδος μηδενίστηκε.');
   if(Cloud.db&&Cloud.ready){try{for(const id of ids)await Cloud.db.doc(Cloud.base+'/lists/sessions/'+id).delete();await Cloud.db.doc(Cloud.base+'/words').delete();await Cloud.db.doc(Cloud.base+'/profile').delete();Cloud.remoteIds.clear();}catch(e){setSync('error');}}
+}
+
+function shareResult(){
+  if(!R)return;const s=R.sess;
+  const res=s.mode==='buzzer'?`${s.score} πόντοι`:`${resultLabel(s)} ${s.score}`;
+  const miss=R.missed&&R.missed.length?`\nΛάθη: ${R.missed.join('; ')}`:'\nΧωρίς λάθη!';
+  const text=`Λεξιλίγκα ${MODES[s.mode].e} ${MODES[s.mode].n}: ${s.correct}/${s.total} σωστές (${s.pct}%), ${res}\n${new Date(s.ts).toLocaleDateString('el-GR')} ${hhmm(s.ts)}${miss}`;
+  if(navigator.share){navigator.share({title:'Λεξιλίγκα',text}).catch(()=>{});return;}
+  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(()=>toast('Αντιγράφηκε. Επικόλλησέ το σε ένα μήνυμα.'),()=>toast('Δεν έγινε η αντιγραφή.'));return;}
+  toast('Η κοινοποίηση δεν υποστηρίζεται εδώ.');
 }
 
 /* ---------- Events ---------- */
@@ -1677,6 +1723,7 @@ document.addEventListener('click',e=>{
     case 'copy':copyBackup();break;
     case 'import':importBackup();break;
     case 'reset':resetClick();break;
+    case 'share':shareResult();break;
   }
 });
 document.addEventListener('change',e=>{if(e.target&&e.target.id==='name'){S.name=e.target.value.trim().slice(0,20);save();pushCloud();}});
@@ -1687,8 +1734,12 @@ document.addEventListener('keydown',e=>{
     else if(e.key==='Enter'&&q&&q.chosen!=null&&G.mode!=='buzzer'&&!(e.target&&e.target.id==='next')){e.preventDefault();advance();}}
 });
 
+if(!S.backfilled){S.sessions.forEach(s=>queueReport(reportRow(s,[])));S.backfilled=true;save();}
 render();
 initCloud();
+flushOutbox();
+window.addEventListener('online',flushOutbox);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')flushOutbox();});
 })();
 </script>
 </body>
